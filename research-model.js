@@ -11,6 +11,8 @@
   const clamp = (v,lo,hi) => Math.max(lo,Math.min(hi,v));
   const safe = n => Number.isFinite(Number(n)) ? Number(n) : 0;
   let snapshot = null, lastStudies = [], lastDraws = [];
+  let repeatAssessment = null;
+  const POWERBALL_COMBINATIONS = 292201338; // C(69,5) * 26
   let loading = null;
   const RANDOM_WORD = new Uint32Array(1);
   function randomUnit() { crypto.getRandomValues(RANDOM_WORD); return RANDOM_WORD[0] / 4294967296; }
@@ -30,6 +32,48 @@
     const a = s?.drawOrder;
     return Array.isArray(a) && a.length===5 && a.every(n=>Number.isInteger(n)&&n>=1&&n<=69) &&
       new Set(a).size===5 && a.slice().sort((x,y)=>x-y).join(',')===expected.main.join(',');
+  }
+  // Duplicate gate: exact full-result repeats and independent, subsequently
+  // observed successes of saved generated tickets. A recurrence in one dataset
+  // alone is not a validated prediction advantage. This deliberately demands
+  // much stronger evidence than the app currently has.
+  function assessRepeats(drawsInput, savedSets=[]) {
+    const draws = drawsInput.filter(validDraw).slice().sort((a,b)=>a.date.localeCompare(b.date));
+    const n = draws.length, split = Math.floor(n*0.67), seen = new Set();
+    let repeatEvents = 0, lateRepeats = 0;
+    for (let i=0;i<n;i++) {
+      const draw = draws[i];
+      const key = `${draw.main.slice().sort((a,b)=>a-b).join('-')}|${draw.special}`;
+      if (seen.has(key)) { repeatEvents++; if (i >= split) lateRepeats++; }
+      seen.add(key);
+    }
+    // One-pass index keeps this affordable even with a very large local bank.
+    const earliestSaved = new Map();
+    let validSavedCount = 0;
+    for (const s of savedSets) {
+      if (s?.source !== 'generated' || !Array.isArray(s.main) || s.main.length !== 5 ||
+          !Number.isFinite(s.createdAt) || !Number.isFinite(new Date(s.createdAt).getTime())) continue;
+      const date = new Date(s.createdAt).toISOString().slice(0, 10);
+      const key = `${s.main.slice().sort((a,b)=>a-b).join('-')}|${s.special}`;
+      const prior = earliestSaved.get(key);
+      if (!prior || date < prior) earliestSaved.set(key, date);
+      validSavedCount++;
+    }
+    let prospectiveMatches = 0;
+    for (const draw of draws) {
+      const key = `${draw.main.slice().sort((a,b)=>a-b).join('-')}|${draw.special}`;
+      const savedBefore = earliestSaved.get(key);
+      if (savedBefore && savedBefore < draw.date) prospectiveMatches++;
+    }
+    const expected = Math.max(0, n * (n - 1) / (2 * POWERBALL_COMBINATIONS));
+    // Conservative nonrandomness evidence screen, not a claim of future odds:
+    // require recurrence across official draws AND independent pre-draw picks.
+    // No one or two coincidences can open the gate.
+    const allowed = n >= 1000 && validSavedCount >= 100 &&
+      repeatEvents >= 3 && lateRepeats >= 2 && prospectiveMatches >= 2 && repeatEvents >= Math.max(3, Math.ceil(50 * expected));
+    const suggestedRate = allowed ? Math.min(0.025,repeatEvents / n) : 0;
+    return {allowed,drawCount:n,repeatEvents,lateRepeats,prospectiveMatches,
+      expected,suggestedRate};
   }
   // Pure estimator (no date information beyond its supplied TRAINING data).
   function train(drawsInput, studiesInput=[]) {
@@ -191,7 +235,13 @@
       try {studies=await window.ResearchLab?.exportStudies?.()||[];}
       catch(e){console.warn('Research data temporarily unavailable:',e.message);}
       lastDraws=draws;lastStudies=studies;snapshot=train(draws,studies);
-      render();return snapshot;
+      let saved=[];
+      try { saved=await window.getSavedSetsForResearch?.() || []; }
+      catch(e) { console.warn('Repeat research unavailable:',e.message); }
+      repeatAssessment=assessRepeats(draws,saved);
+      render();
+      document.dispatchEvent(new Event('research-repeat-evidence-updated'));
+      return snapshot;
     })().finally(()=>{loading=null;});
     return loading;
   }
@@ -234,5 +284,6 @@
     document.addEventListener('research-data-updated',()=>refresh().catch(console.warn));
     document.addEventListener('official-history-updated',()=>refresh().catch(console.warn));
   });
-  window.ResearchModel={train,sample,backtest,score,refresh,getSnapshot:()=>snapshot};
+  window.ResearchModel={train,sample,backtest,score,refresh,assessRepeats,
+    repeatEvidence:()=>repeatAssessment,getSnapshot:()=>snapshot};
 })();

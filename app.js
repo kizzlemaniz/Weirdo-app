@@ -17,6 +17,8 @@ let searchTerm = '';
 let renderVersion = 0;
 let toastTimer;
 let searchTimer;
+const selectedGeneratedIds = new Set();
+const REPEAT_GENERATOR_KEY = 'weirdo-repeat-only-with-evidence-v7';
 
 const $ = id => document.getElementById(id);
 const fmt = n => String(n).padStart(2, '0');
@@ -38,19 +40,33 @@ function showError(message) { toast(message); console.error(message); }
 function openDatabase() {
   return new Promise((resolve, reject) => {
     if (!window.indexedDB) return reject(new Error('This browser does not support local database storage.'));
-    const req = indexedDB.open(DB_NAME, 3);
+    const req = indexedDB.open(DB_NAME, 4);
     req.onupgradeneeded = () => {
       const database = req.result;
       if (!database.objectStoreNames.contains(STORE_NAME)) {
         const store = database.createObjectStore(STORE_NAME, { keyPath: 'id', autoIncrement: true });
-        store.createIndex('by_key', 'key', { unique: true });
+        store.createIndex('by_key', 'key', { unique: false });
+      } else {
+        // V7 migration: retain every existing set and ID, but allow auditable
+        // repeat occurrences only when the independent research gate approves.
+        const store = req.transaction.objectStore(STORE_NAME);
+        if (store.indexNames.contains('by_key') && store.index('by_key').unique) {
+          store.deleteIndex('by_key');
+          store.createIndex('by_key', 'key', { unique: false });
+        } else if (!store.indexNames.contains('by_key')) {
+          store.createIndex('by_key', 'key', { unique: false });
+        }
       }
       if (!database.objectStoreNames.contains(DRAWS_STORE))
         database.createObjectStore(DRAWS_STORE, { keyPath: 'date' });
       if (!database.objectStoreNames.contains(STUDIES_STORE))
         database.createObjectStore(STUDIES_STORE, { keyPath: 'date' });
     };
-    req.onsuccess = () => resolve(req.result);
+    req.onsuccess = () => {
+      const connection = req.result;
+      connection.onversionchange = () => connection.close();
+      resolve(connection);
+    };
     req.onerror = () => reject(req.error);
     req.onblocked = () => reject(new Error('Close other tabs of this app and try again.'));
   });
@@ -86,6 +102,28 @@ function removeRecord(id) {
     tx.objectStore(STORE_NAME).delete(id);
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
+  });
+}
+// One atomic transaction: either every selected generated set is deleted,
+// or none is. Never bulk-delete manual, imported, or observed entries.
+function removeGeneratedBatch(ids) {
+  return new Promise((resolve, reject) => {
+    if (!ids.length) return resolve(0);
+    const tx = db.transaction(STORE_NAME, 'readwrite');
+    const store = tx.objectStore(STORE_NAME);
+    let deleted = 0;
+    for (const id of ids) {
+      const req = store.get(id);
+      req.onsuccess = () => {
+        if (req.result?.source !== 'generated') return;
+        store.delete(id);
+        deleted++;
+      };
+    }
+    tx.oncomplete = () => resolve(deleted);
+    tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error);
   });
 }
 function removeAll() {
@@ -107,6 +145,57 @@ function secureRandomIndex(length) {
   return candidate % length;
 }
 function redCanMatch() { return $('allow-red-match')?.checked !== false; }
+function repeatGateOpen() {
+  return $('strategy-select')?.value === 'research' &&
+    $('research-repeat-optin')?.checked === true &&
+    window.ResearchModel?.repeatEvidence?.()?.allowed === true;
+}
+// When a statistically supported exact-repeat anomaly is established, we may
+// experimentally revisit a previously saved generated set. The measured rate,
+// not an arbitrary fixed percentage, controls how often this is attempted.
+function pickSavedGeneratedSet() {
+  return new Promise((resolve, reject) => {
+    let seen = 0, choice = null;
+    const req = db.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).openCursor();
+    req.onsuccess = () => {
+      const cursor = req.result;
+      if (!cursor) return resolve(choice);
+      const r = cursor.value;
+      if (r?.source === 'generated' && (redCanMatch() || !r.main.includes(r.special))) {
+        seen++;
+        if (secureRandomIndex(seen) === 0) choice = r;
+      }
+      cursor.continue();
+    };
+    req.onerror = () => reject(req.error);
+  });
+}
+async function candidateFromResearchGate() {
+  if (!repeatGateOpen()) return null;
+  const rate = window.ResearchModel.repeatEvidence().suggestedRate;
+  if (!Number.isFinite(rate) || rate <= 0 || secureRandomIndex(1000000) >= Math.round(rate * 1000000)) return null;
+  const original = await pickSavedGeneratedSet();
+  if (!original) return null;
+  const duplicate = makeRecord(original.main, original.special, 'generated',
+    'Research-informed (experimental) · Evidence-gated repeat');
+  duplicate.repeatOfKey = original.key;
+  return duplicate;
+}
+function renderRepeatGate() {
+  const data = window.ResearchModel?.repeatEvidence?.();
+  const enabled = $('strategy-select')?.value === 'research' && data?.allowed === true;
+  const box = $('research-repeat-optin');
+  if (!box) return;
+  box.disabled = !enabled;
+  if (!enabled) box.checked = false;
+  const status = $('repeat-gate-status');
+  if (status) status.textContent = data
+    ? `Research check: ${data.repeatEvents} exact repeat(s) among ${data.drawCount.toLocaleString()} official drawings; ` +
+      `${data.prospectiveMatches} independently later matches of previously saved generated sets. ` +
+      (enabled ? 'Evidence threshold met; optional repeats available.' :
+      'No validated repeat advantage; duplicate generation remains blocked.')
+    : 'Research check pending; duplicates remain blocked until sufficient evidence is available.';
+}
 function makeSet() {
   const allow = redCanMatch();
   if ($('strategy-select')?.value === 'research') {
@@ -168,19 +257,22 @@ async function generateAndSave() {
   button.disabled = true;
   try {
     if ($('strategy-select')?.value === 'research') await window.ResearchModel?.refresh?.();
-    // Very unlikely to need more than one draw, but the bank's unique key enforces it.
+    // Repeats must be explicitly research-approved and opted into. Ordinary
+    // candidates remain unique even after the database index migration.
+    const proposedRepeat = await candidateFromResearchGate();
     for (let tries = 0; tries < 500; tries++) {
-      const candidate = makeSet();
-      if (await findByKey(candidate.key)) continue;
+      const candidate = proposedRepeat && tries === 0 ? proposedRepeat : makeSet();
+      const existing = await findByKey(candidate.key);
+      if (existing && !(candidate.repeatOfKey && repeatGateOpen())) continue;
       try {
-        await addRecord(candidate);
+        candidate.id = await addRecord(candidate);
         lastGenerated = candidate;
         displaySet(candidate);
         $('copy-btn').disabled = false;
         const mode = candidate.note?.startsWith('Research-') ? 'Research-informed · experimental' : candidate.note ? 'Historical weighting · experimental' : 'Fair random';
         $('latest-message').textContent = mode + ' · Saved ' + timeLabel(candidate.createdAt);
         await refreshBank();
-        toast('New unique set saved!');
+        toast(candidate.repeatOfKey ? 'Research-supported repeat saved!' : 'New unique set saved!');
         return;
       } catch (err) {
         if (err?.name === 'ConstraintError') continue;
@@ -281,10 +373,33 @@ function renderRow(record) {
   const del = document.createElement('button'); del.type = 'button'; del.textContent = '×'; del.className = 'delete-row'; del.title = 'Delete this set'; del.setAttribute('aria-label', 'Delete ' + textSet(record));
   del.addEventListener('click', async () => {
     if (!confirm('Delete this saved combination? This cannot be undone without a backup.')) return;
-    try { await removeRecord(record.id); await refreshBank(); toast('Set removed'); }
-    catch (err) { showError('Unable to delete: ' + err.message); }
+    try {
+      await removeRecord(record.id);
+      selectedGeneratedIds.delete(record.id);
+      if (lastGenerated?.id === record.id) lastGenerated = null;
+      await refreshBank(); toast('Set removed');
+    } catch (err) { showError('Unable to delete: ' + err.message); }
   });
   controls.append(copy, del); top.append(meta, controls);
+  if (record.source === 'generated') {
+    const pickLabel = document.createElement('label');
+    pickLabel.className = 'entry-select-label';
+    const check = document.createElement('input');
+    check.type = 'checkbox'; check.className = 'generated-select';
+    check.checked = selectedGeneratedIds.has(record.id);
+    check.setAttribute('aria-label', 'Select generated set ' + textSet(record) + ' for bulk deletion');
+    check.addEventListener('change', () => {
+      if (check.checked) selectedGeneratedIds.add(record.id);
+      else selectedGeneratedIds.delete(record.id);
+      updateBulkToolbar();
+    });
+    const caption = document.createElement('span'); caption.textContent = 'Select';
+    pickLabel.append(check, caption); top.append(pickLabel);
+  }
+  if (record.repeatOfKey) {
+    const chip = document.createElement('span'); chip.className = 'repeat-chip';
+    chip.textContent = 'REPEATED · RESEARCH GATE'; meta.append(chip);
+  }
   const balls = document.createElement('div'); balls.className = 'entry-balls';
   record.main.forEach(n => balls.append(rowBall(n, false)));
   balls.append(rowBall(record.special, true));
@@ -293,6 +408,31 @@ function renderRow(record) {
     const note = document.createElement('div'); note.className = 'entry-note'; note.textContent = record.note; box.append(note);
   }
   return box;
+}
+function updateBulkToolbar() {
+  const count = selectedGeneratedIds.size;
+  $('bulk-selected-count').textContent = `${count} generated set${count === 1 ? '' : 's'} selected`;
+  $('bulk-delete').disabled = count === 0;
+  $('bulk-clear').disabled = count === 0;
+}
+async function bulkDeleteGenerated() {
+  const ids = [...selectedGeneratedIds];
+  if (!ids.length) return;
+  const noun = ids.length === 1 ? 'set' : 'sets';
+  if (!confirm(`Permanently delete ${ids.length} selected generated ${noun}?\n\nManual entries and drawing research are not affected. You can only restore deleted sets using a backup.`)) return;
+  const button = $('bulk-delete'); button.disabled = true;
+  try {
+    const removed = await removeGeneratedBatch(ids);
+    selectedGeneratedIds.clear();
+    if (lastGenerated?.id && ids.includes(lastGenerated.id)) {
+      lastGenerated = null;
+      $('copy-btn').disabled = true;
+      $('latest-message').textContent = 'Previously generated set deleted from bank.';
+    }
+    await refreshBank();
+    toast(`${removed} generated ${removed === 1 ? 'set' : 'sets'} deleted`);
+  } catch (err) { showError('Bulk deletion failed: ' + err.message); }
+  finally { updateBulkToolbar(); }
 }
 async function renderHistory() {
   const currentRender = ++renderVersion;
@@ -309,6 +449,7 @@ async function renderHistory() {
   $('prev-page').disabled = pageIndex === 0;
   $('next-page').disabled = !more;
   $('page-label').textContent = `Page ${pageIndex + 1}`;
+  updateBulkToolbar();
   $('next-page').onclick = async () => {
     if (!more || !results.length) return;
     pageIndex++;
@@ -349,9 +490,17 @@ function parseImported(text, filename) {
     const parsed = JSON.parse(normalized);
     const array = Array.isArray(parsed) ? parsed : parsed.sets;
     if (!Array.isArray(array)) throw new Error('JSON must contain a list of saved sets.');
-    return array.map(item => Array.isArray(item)
-      ? makeRecord(item.slice(0, 5), item[5], 'imported')
-      : makeRecord(item.main, item.special, 'imported', item.note, item.createdAt));
+    return array.map(item => {
+      if (Array.isArray(item)) return makeRecord(item.slice(0, 5), item[5], 'imported');
+      const trustedBackup = parsed?.format === 'number-bank-v7';
+      const source = trustedBackup && ['generated','manual','imported','observed'].includes(item.source)
+        ? item.source : 'imported';
+      const record = makeRecord(item.main, item.special, 'imported', item.note, item.createdAt);
+      record.source = source;
+      if (trustedBackup && item.repeatOfKey === record.key && source === 'generated')
+        record.repeatOfKey = record.key;
+      return record;
+    });
   }
   const lines = normalized.split(/\r?\n/);
   const rows = [];
@@ -367,20 +516,35 @@ function parseImported(text, filename) {
 }
 function addBatch(records) {
   return new Promise((resolve, reject) => {
-    let added = 0; let skipped = 0;
+    let added = 0, skipped = 0;
     const tx = db.transaction(STORE_NAME, 'readwrite');
     const store = tx.objectStore(STORE_NAME);
-    records.forEach(record => {
-      const req = store.add(record);
-      req.onsuccess = () => { added++; };
-      req.onerror = evt => {
-        if (req.error?.name === 'ConstraintError') {
-          skipped++;
-          evt.preventDefault();
-          evt.stopPropagation();
+    const index = store.index('by_key');
+    const seenIdentities = new Set();
+    for (const record of records) {
+      // Only a backed-up, explicitly marked experimental repeat can be
+      // restored as a duplicate. CSV/manual/older imports remain unique.
+      const repeat = record.repeatOfKey === record.key;
+      const signature = repeat ? `${record.key}|${record.createdAt}|${record.source}` : record.key;
+      if (seenIdentities.has(signature)) { skipped++; continue; }
+      seenIdentities.add(signature);
+      const req = index.openCursor(IDBKeyRange.only(record.key));
+      let keyExists = false, exactExists = false;
+      req.onsuccess = () => {
+        const cursor = req.result;
+        if (cursor) {
+          keyExists = true;
+          const existing = cursor.value;
+          if (existing.createdAt === record.createdAt && existing.source === record.source)
+            exactExists = true;
+          cursor.continue();
+          return;
         }
+        if (exactExists || (keyExists && !repeat)) { skipped++; return; }
+        const addReq = store.add(record);
+        addReq.onsuccess = () => { added++; };
       };
-    });
+    }
     tx.oncomplete = () => resolve({ added, skipped });
     tx.onerror = () => reject(tx.error);
     tx.onabort = () => reject(tx.error);
@@ -419,13 +583,15 @@ function collectAllRecords() {
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) { resolve(results); return; }
-      const { main, special, source, createdAt, note } = cursor.value;
-      results.push({ main, special, source, createdAt, note });
+      const { main, special, source, createdAt, note, repeatOfKey } = cursor.value;
+      results.push({ main, special, source, createdAt, note, ...(repeatOfKey ? {repeatOfKey} : {}) });
       cursor.continue();
     };
     req.onerror = () => reject(req.error);
   });
 }
+// Read-only in-memory copy for the prospective duplicate-evidence test.
+window.getSavedSetsForResearch = collectAllRecords;
 function downloadBlob(data, filename, mime) {
   const blob = new Blob([data], { type: mime });
   const url = URL.createObjectURL(blob);
@@ -445,11 +611,11 @@ async function exportBank(format) {
     const stamp = new Date().toISOString().slice(0, 10);
     if (format === 'json') {
       const drawStudies = window.ResearchLab ? await window.ResearchLab.exportStudies() : [];
-      downloadBlob(JSON.stringify({ format: 'number-bank-v4', exportedAt: new Date().toISOString(), sets: records, drawStudies }, null, 2),
+      downloadBlob(JSON.stringify({ format: 'number-bank-v7', exportedAt: new Date().toISOString(), sets: records, drawStudies }, null, 2),
         `number-bank-backup-${stamp}.json`, 'application/json');
     } else {
-      const lines = ['main1,main2,main3,main4,main5,special,source,createdAt,note'];
-      records.forEach(r => lines.push([...r.main, r.special, r.source, new Date(r.createdAt).toISOString(), r.note].map(csvEscape).join(',')));
+      const lines = ['main1,main2,main3,main4,main5,special,source,createdAt,note,repeatOfKey'];
+      records.forEach(r => lines.push([...r.main, r.special, r.source, new Date(r.createdAt).toISOString(), r.note, r.repeatOfKey || ''].map(csvEscape).join(',')));
       downloadBlob(lines.join('\r\n'), `number-bank-${stamp}.csv`, 'text/csv');
     }
     toast(`${records.length.toLocaleString()} sets exported`);
@@ -464,6 +630,8 @@ async function clearBank() {
   try {
     await removeAll();
     lastGenerated = null;
+    selectedGeneratedIds.clear();
+    updateBulkToolbar();
     $('copy-btn').disabled = true;
     const emptyMain = Array.from({ length: 5 }, () => {
       const span = document.createElement('span'); span.className = 'ball ball-empty'; span.textContent = '–'; return span;
@@ -486,6 +654,19 @@ async function init() {
     });
     $('matching-mode').textContent = toggle.checked ? 'Red match allowed (Powerball rules)' : 'Strict: all six different';
     $('generate-btn').addEventListener('click', generateAndSave);
+    $('bulk-delete').addEventListener('click', bulkDeleteGenerated);
+    $('bulk-clear').addEventListener('click', () => {
+      selectedGeneratedIds.clear();
+      document.querySelectorAll('.generated-select').forEach(check => { check.checked = false; });
+      updateBulkToolbar();
+    });
+    $('research-repeat-optin').addEventListener('change', () => {
+      if ($('research-repeat-optin').checked && !repeatGateOpen())
+        $('research-repeat-optin').checked = false;
+    });
+    document.addEventListener('research-repeat-evidence-updated', renderRepeatGate);
+    $('strategy-select').addEventListener('change', renderRepeatGate);
+    renderRepeatGate();
     $('copy-btn').addEventListener('click', () => lastGenerated && copyText(textSet(lastGenerated)));
     $('manual-form').addEventListener('submit', addManual);
     document.querySelectorAll('.manual-main-inputs .number-input').forEach(el => el.addEventListener('paste', autoFillPaste));

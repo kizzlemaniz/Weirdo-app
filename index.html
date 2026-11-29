@@ -66,7 +66,7 @@
         </select>
         <p id="strategy-explainer" class="strategy-explainer">Research-informed combines historical winning results with saved draw-order and video studies. No measured predictive advantage. Without official history, selection falls back to fair randomness.</p>
         <div class="model-status" aria-label="Adaptive research inputs">
-          <p class="model-heading">RESEARCH-INFORMED ENGINE · V6</p>
+          <p class="model-heading">RESEARCH-INFORMED ENGINE · V7</p>
           <p id="research-model-summary" aria-live="polite">Loading local history and drawing research…</p>
           <p id="research-model-detail" class="model-detail">Numbers are selected with bounded experimental weights, always retaining randomness.</p>
           <div class="model-actions">
@@ -74,6 +74,14 @@
             <button id="run-model-test" type="button" class="page-btn">Test vs fair random</button>
           </div>
           <div id="model-test-result" class="model-test" aria-live="polite">Testing uses only earlier results to assess subsequent historical draws. It cannot validate video studies without later draws.</div>
+        </div>
+        <div class="repeat-gate-panel" role="group" aria-labelledby="repeat-gate-heading">
+          <strong id="repeat-gate-heading">EXACT DUPLICATES · RESEARCH-GATED</strong>
+          <p id="repeat-gate-status" role="status">Checking official draw history and saved prospective results. Duplicates are blocked until evidence is sufficient.</p>
+          <label class="repeat-optin" for="research-repeat-optin">
+            <input id="research-repeat-optin" type="checkbox" disabled>
+            <span>Allow research-supported repeats when independently validated<small>Off until the evidence gate passes; no guarantee of better winning odds.</small></span>
+          </label>
         </div>
         <label class="matching-option" for="allow-red-match">
           <input type="checkbox" id="allow-red-match" checked>
@@ -83,13 +91,13 @@
           <button id="generate-btn" class="btn btn-primary" type="button"><span class="btn-symbol" aria-hidden="true">↻</span> Generate &amp; save</button>
           <button id="copy-btn" class="btn btn-quiet" type="button" disabled><span aria-hidden="true">⧉</span> Copy</button>
         </div>
-        <p class="helper">The five white balls never repeat. The red ball may match a white ball unless you turn the option off. Exact saved combinations are not regenerated. Generated/manual picks aren't treated as winning outcomes.</p>
+        <p class="helper">The five white balls never repeat. The red ball may match a white ball unless you turn the option off. Previously saved combinations only repeat if a stringent evidence check passes and you opt in. Generated/manual picks aren't treated as winning outcomes.</p>
       </section>
 
       <section class="stats-strip" aria-label="Bank statistics">
         <div class="stat"><div class="stat-name">SAVED SETS</div><div id="total-count" class="stat-value">0</div></div>
         <div class="stat-split"></div>
-        <div class="stat"><div class="stat-name">DUPLICATE SETS</div><div class="stat-value">BLOCKED <span class="check-icon" aria-hidden="true">✓</span></div></div>
+        <div class="stat"><div class="stat-name">EXACT REPEATS</div><div class="stat-value">EVIDENCE-GATED <span class="check-icon" aria-hidden="true">✓</span></div></div>
       </section>
 
       <section class="panel manual-panel" aria-labelledby="manual-title">
@@ -127,6 +135,15 @@
           <input id="search-input" type="search" inputmode="search" aria-label="Search saved sets by number" placeholder="Find number(s), e.g. 12 24" autocomplete="off">
         </div>
         <p class="search-help">Searches for sets containing every number you type. Newest saved sets appear first.</p>
+        <div class="bulk-toolbar" aria-label="Bulk manage generated sets">
+          <strong>Manage generated sets</strong>
+          <p>Tick individual generated sets below. Selections carry across search results and pages. Manual and imported sets cannot be bulk-deleted.</p>
+          <div class="bulk-actions">
+            <span id="bulk-selected-count" role="status" aria-live="polite">0 generated sets selected</span>
+            <button id="bulk-clear" type="button" class="page-btn" disabled>Clear selection</button>
+            <button id="bulk-delete" type="button" class="bulk-delete-btn" disabled>Delete selected…</button>
+          </div>
+        </div>
         <div id="history-list" class="history-list" aria-live="polite"><div class="empty-state">No saved numbers yet. Generate a set or add one above.</div></div>
         <div id="page-controls" class="page-controls" hidden>
           <button id="prev-page" type="button" class="page-btn">← Newer</button>
