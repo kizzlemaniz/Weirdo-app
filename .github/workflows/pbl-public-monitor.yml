@@ -1,0 +1,75 @@
+name: Weirdo V8 public Powerball monitor
+
+on:
+  schedule:
+    # Drawing nights Mon/Wed/Sat ET. These UTC checks run the following day.
+    # Publication of official results may be delayed.
+    - cron: '17 5,9,13 * * 0,2,4'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  check-public-results:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: true
+      - name: Fetch and validate latest official public result
+        shell: bash
+        run: |
+          python - <<'PY'
+          import json
+          import pathlib
+          import urllib.parse
+          import urllib.request
+
+          root = 'https://data.ny.gov/resource/d6yy-54nr.json'
+          query = urllib.parse.urlencode({
+              '$select': 'draw_date,winning_numbers',
+              '$where': "draw_date >= '2015-10-07T00:00:00'",
+              '$order': 'draw_date DESC',
+              '$limit': '1',
+          })
+          request = urllib.request.Request(
+              root + '?' + query,
+              headers={'User-Agent': 'WeirdoAppV8-public-results-only/1.0', 'Accept': 'application/json'},
+          )
+          with urllib.request.urlopen(request, timeout=30) as response:
+              rows = json.load(response)
+          if not isinstance(rows, list) or not rows:
+              raise SystemExit('No official results returned; retaining previous public snapshot')
+          row = rows[0]
+          date = str(row.get('draw_date', ''))[:10]
+          nums = [int(v) for v in str(row.get('winning_numbers', '')).split()]
+          if len(date) != 10 or len(nums) != 6 or len(set(nums[:5])) != 5 or not all(1 <= n <= 69 for n in nums[:5]) or not 1 <= nums[5] <= 26:
+              raise SystemExit('Official source response failed validation')
+          latest = {
+              'source': 'New York State Gaming Commission public Powerball dataset d6yy-54nr',
+              'sourceUrl': 'https://data.ny.gov/resource/d6yy-54nr.json',
+              'date': date,
+              'main': sorted(nums[:5]),
+              'special': nums[5],
+          }
+          out = pathlib.Path('public-results/latest.json')
+          out.parent.mkdir(parents=True, exist_ok=True)
+          if out.exists() and json.loads(out.read_text()) == latest:
+              print('Public result unchanged. No file update required.')
+          else:
+              out.write_text(json.dumps(latest, indent=2) + '\n')
+              print('New public result:', latest)
+          PY
+      - name: Commit public-result snapshot only if changed
+        shell: bash
+        run: |
+          git add public-results/latest.json
+          if git diff --cached --quiet; then
+            echo "No new result to commit"
+          else
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit -m "Refresh official Powerball result snapshot"
+            git push
+          fi
