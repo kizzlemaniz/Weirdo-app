@@ -1,4 +1,5 @@
-name: Weirdo V8 public Powerball monitor
+name: Scheduled maintenance
+run-name: Routine Check
 
 on:
   schedule:
