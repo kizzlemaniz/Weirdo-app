@@ -133,6 +133,14 @@
     $lab('motion-samples').textContent = count.toLocaleString();
     $lab('motion-average').textContent = count ? mean.toFixed(1) + '/100' : '—';
     $lab('motion-peak').textContent = count ? peak.toFixed(1) + '/100' : '—';
+    const quality = $lab('video-quality');
+    if (quality) {
+      const spikes = points.filter(p => p.motion >= 90).length;
+      quality.textContent = count < 10
+        ? 'Collect at least 10 motion samples before assessing footage quality.'
+        : `${count} motion samples · ${spikes} possible edit/camera-motion spikes (index ≥90). ` +
+          'This is a caution signal, not reliable detection of a ball release. Review the video manually before assigning timestamps.';
+    }
   }
   function renderChart() {
     const canvas = $lab('motion-chart');
@@ -350,6 +358,8 @@
       sampleCount: count,
       averageMotion: average === null ? null : Number(average.toFixed(2)),
       peakMotion: peak === null ? null : Number(peak.toFixed(2)),
+      cameraCutLikeSpikes: points.filter(p => p.motion >= 90).length,
+      qualityNotice: 'High pixel-motion peaks may reflect edits, camera cuts or compression, not ball movement.',
       duration: Number.isFinite(video().duration) ? Number(video().duration.toFixed(2)) : null,
       motionPoints: points.filter((_,i)=>i%stride===0).map(p=>({time:Number(p.time.toFixed(2)),motion:Number(p.motion.toFixed(2))})),
       markers: markers.map(m=>({...m})),
@@ -361,6 +371,19 @@
     drawRackPreview();renderRackZoom();updateRackStatus();
     const rackPreview=rackCanvas('rack-preview');
     rackPreview.addEventListener('pointerdown',ev=>{if(!rackFrame)return;dragStart=frameLocation(ev);try{rackPreview.setPointerCapture(ev.pointerId);}catch(_){};});
+    rackPreview.addEventListener('pointermove',ev=>{
+      if(!dragStart || !rackFrame) return;
+      const end=frameLocation(ev), context=rackPreview.getContext('2d');
+      drawRackPreview();
+      context.save(); context.strokeStyle='#b5f477'; context.lineWidth=4;
+      context.setLineDash([11,7]); context.strokeRect(
+        Math.min(dragStart.x,end.x)*rackPreview.width,
+        Math.min(dragStart.y,end.y)*rackPreview.height,
+        Math.abs(dragStart.x-end.x)*rackPreview.width,
+        Math.abs(dragStart.y-end.y)*rackPreview.height);
+      context.restore();
+    });
+    rackPreview.addEventListener('pointercancel',()=>{dragStart=null;drawRackPreview();});
     rackPreview.addEventListener('pointerup',ev=>{
       if(!dragStart)return;const end=frameLocation(ev);
       const r={x:Math.min(dragStart.x,end.x),y:Math.min(dragStart.y,end.y),w:Math.abs(dragStart.x-end.x),h:Math.abs(dragStart.y-end.y)};

@@ -21,6 +21,7 @@
   <script src="./draw-order-seed.js" defer></script>
   <script src="./research.js" defer></script>
   <script src="./research-model.js" defer></script>
+  <script src="./prediction-tracker.js" defer></script>
   <link rel="stylesheet" href="./research.css">
 </head>
 <body>
@@ -65,8 +66,13 @@
           <option value="random">Pure random (equal chances)</option>
         </select>
         <p id="strategy-explainer" class="strategy-explainer">Research-informed combines historical winning results with saved draw-order and video studies. No measured predictive advantage. Without official history, selection falls back to fair randomness.</p>
+        <div class="prediction-target">
+          <label for="prediction-date">TARGET DRAWING DATE</label>
+          <input id="prediction-date" type="date" aria-describedby="prediction-help">
+          <p id="prediction-help">Automatically selects the next scheduled Powerball drawing (Mon / Wed / Sat). The date is saved with each generated set and cannot be backdated to create a prediction record.</p>
+        </div>
         <div class="model-status" aria-label="Adaptive research inputs">
-          <p class="model-heading">RESEARCH-INFORMED ENGINE · V7</p>
+          <p class="model-heading">RESEARCH-INFORMED ENGINE · V8</p>
           <p id="research-model-summary" aria-live="polite">Loading local history and drawing research…</p>
           <p id="research-model-detail" class="model-detail">Numbers are selected with bounded experimental weights, always retaining randomness.</p>
           <div class="model-actions">
@@ -268,9 +274,10 @@
             <div><span>AVG. MOTION</span><strong id="motion-average">—</strong></div>
             <div><span>PEAK MOTION</span><strong id="motion-peak">—</strong></div>
           </div>
+          <p id="video-quality" class="video-quality" aria-live="polite">Video quality will be assessed after motion samples are collected.</p>
           <p class="video-source-hint">Motion is estimated from pixel changes, not from identified ball numbers. Camera cuts, zooms, lighting and compression can alter measurements. No prediction advantage has been demonstrated.</p>
           <div class="rack-panel" id="rack-panel">
-            <h3>Loading rack inspection · V6</h3>
+            <h3>Loading rack inspection · V8</h3>
             <p class="video-source-hint">Before the balls drop, pause the video and tap <strong>Capture rack frame</strong>. Draw a box around the visible loading rack. The app will magnify that region and measure how much it changes during playback. It does <strong>not</strong> identify numbers it cannot actually read, and motion after mixing does not preserve a reliable ball identity.</p>
             <div class="video-toolrow">
               <button type="button" id="rack-capture" class="page-btn">Capture rack frame</button>
@@ -332,6 +339,28 @@
         </div>
         <p id="import-result" class="import-result" role="status"></p>
         <div class="danger-zone"><button id="clear-bank" type="button" class="danger-btn">Erase all saved sets</button><span>Irreversible without a backup</span></div>
+      </section>
+
+      <section class="panel" id="prediction-tracker" aria-labelledby="prediction-title">
+        <div class="section-heading">
+          <div><p class="section-kicker">09 / PREDICTION TRACKER · V8</p><h2 id="prediction-title">Check your saved picks</h2></div>
+          <span class="label-chip">PROSPECTIVE ONLY</span>
+        </div>
+        <p class="section-desc">Newly generated sets are assigned a target drawing date before the draw. When official results arrive, V8 counts the matching white numbers and whether the Powerball matched. Existing sets with no recorded target are never retrospectively treated as predictions.</p>
+        <div class="prediction-stats">
+          <div><small>DATE-LINKED PICKS</small><strong id="prediction-total">0</strong></div>
+          <div><small>RESULTS SCORED</small><strong id="prediction-scored">0</strong></div>
+          <div><small>AWAITING RESULTS</small><strong id="prediction-pending">0</strong></div>
+        </div>
+        <div class="model-actions">
+          <button id="prediction-check" type="button" class="page-btn">↻ Check official results</button>
+          <button id="prediction-export" type="button" class="page-btn">Export comparisons CSV</button>
+        </div>
+        <p id="prediction-sync-status" class="prediction-helper" aria-live="polite">Checking local results…</p>
+        <p id="prediction-monitor-status" class="prediction-helper">Optional background monitor is not configured on this device.</p>
+        <div id="prediction-mode-comparison" class="prediction-helper" aria-live="polite"></div>
+        <div id="prediction-comparison" class="prediction-comparison" aria-live="polite"></div>
+        <p class="prediction-helper">All predictions remain in this browser's local database. This app does not automatically sync personal data between iPhone and MacBook. The optional scheduled GitHub monitor fetches public lottery results only; it cannot see your saved picks or locally stored videos.</p>
       </section>
     </main>
 

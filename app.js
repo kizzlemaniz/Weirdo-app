@@ -18,7 +18,7 @@ let renderVersion = 0;
 let toastTimer;
 let searchTimer;
 const selectedGeneratedIds = new Set();
-const REPEAT_GENERATOR_KEY = 'weirdo-repeat-only-with-evidence-v7';
+const REPEAT_GENERATOR_KEY = 'weirdo-repeat-only-with-evidence-v7'; // preserve user's existing setting
 
 const $ = id => document.getElementById(id);
 const fmt = n => String(n).padStart(2, '0');
@@ -262,6 +262,11 @@ async function generateAndSave() {
     const proposedRepeat = await candidateFromResearchGate();
     for (let tries = 0; tries < 500; tries++) {
       const candidate = proposedRepeat && tries === 0 ? proposedRepeat : makeSet();
+      const predictionDate = $('prediction-date')?.value || window.PredictionTracker?.nextDate?.();
+      if (!window.PredictionTracker?.isValidTarget?.(predictionDate, candidate.createdAt))
+        throw new Error('Choose a future Monday, Wednesday, or Saturday drawing date.');
+      candidate.targetDrawDate = predictionDate;
+      candidate.generationMethod = $('strategy-select')?.value || 'random';
       const existing = await findByKey(candidate.key);
       if (existing && !(candidate.repeatOfKey && repeatGateOpen())) continue;
       try {
@@ -272,6 +277,7 @@ async function generateAndSave() {
         const mode = candidate.note?.startsWith('Research-') ? 'Research-informed · experimental' : candidate.note ? 'Historical weighting · experimental' : 'Fair random';
         $('latest-message').textContent = mode + ' · Saved ' + timeLabel(candidate.createdAt);
         await refreshBank();
+        document.dispatchEvent(new Event('prediction-records-updated'));
         toast(candidate.repeatOfKey ? 'Research-supported repeat saved!' : 'New unique set saved!');
         return;
       } catch (err) {
@@ -407,6 +413,11 @@ function renderRow(record) {
   if (record.note) {
     const note = document.createElement('div'); note.className = 'entry-note'; note.textContent = record.note; box.append(note);
   }
+  if (record.source === 'generated' && record.targetDrawDate) {
+    const target = document.createElement('div'); target.className = 'prediction-row-note';
+    target.textContent = `Target drawing: ${record.targetDrawDate} · See Section 09 for comparison.`;
+    box.append(target);
+  }
   return box;
 }
 function updateBulkToolbar() {
@@ -492,13 +503,21 @@ function parseImported(text, filename) {
     if (!Array.isArray(array)) throw new Error('JSON must contain a list of saved sets.');
     return array.map(item => {
       if (Array.isArray(item)) return makeRecord(item.slice(0, 5), item[5], 'imported');
-      const trustedBackup = parsed?.format === 'number-bank-v7';
+      const trustedBackup = ['number-bank-v7','number-bank-v8'].includes(parsed?.format);
       const source = trustedBackup && ['generated','manual','imported','observed'].includes(item.source)
         ? item.source : 'imported';
       const record = makeRecord(item.main, item.special, 'imported', item.note, item.createdAt);
       record.source = source;
       if (trustedBackup && item.repeatOfKey === record.key && source === 'generated')
         record.repeatOfKey = record.key;
+      // Preserve prospective metadata only from this app's JSON backup format.
+      if (parsed?.format === 'number-bank-v8' && source === 'generated' &&
+          /^\d{4}-\d{2}-\d{2}$/.test(item.targetDrawDate || '') &&
+          ['research','historical','random'].includes(item.generationMethod) &&
+          window.PredictionTracker?.validHistoricalTarget?.(item.targetDrawDate, record.createdAt)) {
+        record.targetDrawDate = item.targetDrawDate;
+        record.generationMethod = item.generationMethod;
+      }
       return record;
     });
   }
@@ -571,6 +590,7 @@ async function importFile(event) {
       }
     }
     await refreshBank();
+    document.dispatchEvent(new Event('prediction-records-updated'));
     result.textContent = `Import complete: ${added.toLocaleString()} added, ${skipped.toLocaleString()} already saved${studiesResult}.`;
     toast(`${added.toLocaleString()} sets imported`);
   } catch (err) { result.textContent = `Import failed: ${err.message}`; showError('Import failed: ' + err.message); }
@@ -583,8 +603,9 @@ function collectAllRecords() {
     req.onsuccess = () => {
       const cursor = req.result;
       if (!cursor) { resolve(results); return; }
-      const { main, special, source, createdAt, note, repeatOfKey } = cursor.value;
-      results.push({ main, special, source, createdAt, note, ...(repeatOfKey ? {repeatOfKey} : {}) });
+      const { main, special, source, createdAt, note, repeatOfKey, targetDrawDate, generationMethod } = cursor.value;
+      results.push({ main, special, source, createdAt, note, ...(repeatOfKey ? {repeatOfKey} : {}),
+        ...(targetDrawDate ? {targetDrawDate} : {}), ...(generationMethod ? {generationMethod} : {}) });
       cursor.continue();
     };
     req.onerror = () => reject(req.error);
@@ -611,7 +632,7 @@ async function exportBank(format) {
     const stamp = new Date().toISOString().slice(0, 10);
     if (format === 'json') {
       const drawStudies = window.ResearchLab ? await window.ResearchLab.exportStudies() : [];
-      downloadBlob(JSON.stringify({ format: 'number-bank-v7', exportedAt: new Date().toISOString(), sets: records, drawStudies }, null, 2),
+      downloadBlob(JSON.stringify({ format: 'number-bank-v8', exportedAt: new Date().toISOString(), sets: records, drawStudies }, null, 2),
         `number-bank-backup-${stamp}.json`, 'application/json');
     } else {
       const lines = ['main1,main2,main3,main4,main5,special,source,createdAt,note,repeatOfKey'];
