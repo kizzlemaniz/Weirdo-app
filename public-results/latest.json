@@ -1,13 +1,13 @@
 {
   "source": "New York State Gaming Commission public Powerball dataset d6yy-54nr",
   "sourceUrl": "https://data.ny.gov/resource/d6yy-54nr.json",
-  "date": "2026-12-21",
+  "date": "2026-12-23",
   "main": [
-    3,
-    6,
-    10,
-    28,
-    52
+    31,
+    41,
+    46,
+    55,
+    64
   ],
-  "special": 8
+  "special": 19
 }
